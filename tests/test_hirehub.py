@@ -821,5 +821,42 @@ class Paginas(unittest.TestCase):
         self.assertIn("&lt;script&gt;", html)
 
 
+class DeployReiniciaOSite(unittest.TestCase):
+    """O instalador tem de REINICIAR o serviço web, não só habilitá-lo.
+
+    `systemctl enable --now` equivale a `enable` + `start`, e `start` num
+    serviço que já roda não faz nada. Com isso, cada deploy copiava o código
+    novo para o disco, imprimia "Pronto", e o site continuava servindo a
+    versão carregada na memória do processo antigo.
+
+    Passou semanas sem aparecer, porque o sintoma não parecia um problema de
+    deploy: o site respondia em 30 segundos e o Nginx devolvia 504, enquanto
+    medir as mesmas consultas num processo novo dava milissegundos — as
+    otimizações estavam instaladas e nenhuma valia. O PID no journal era o
+    mesmo de cinco semanas antes.
+
+    Este teste olha o texto do script porque é a única forma de verificar isso
+    sem uma VPS: a falha não está em nenhuma função Python.
+    """
+
+    def setUp(self):
+        raiz = Path(__file__).resolve().parent.parent
+        self.script = (raiz / "deploy" / "instalar.sh").read_text(encoding="utf-8")
+
+    def test_reinicia_o_servico_web(self):
+        self.assertRegex(
+            self.script, r"systemctl restart hirehub-web\.service",
+            "sem um restart explícito, o deploy não troca o código em execução")
+
+    def test_nao_confia_em_enable_now_para_o_servico_web(self):
+        for linha in self.script.splitlines():
+            nua = linha.strip()
+            if nua.startswith("#") or "hirehub-web.service" not in nua:
+                continue
+            self.assertNotIn(
+                "enable --now", nua,
+                "`enable --now` não reinicia serviço ativo; use enable + restart")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

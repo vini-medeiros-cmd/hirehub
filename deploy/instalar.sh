@@ -174,7 +174,19 @@ install -m 644 "$DESTINO"/deploy/hirehub-coleta.timer /etc/systemd/system/
 install -m 644 "$DESTINO"/deploy/hirehub-backup.service /etc/systemd/system/
 install -m 644 "$DESTINO"/deploy/hirehub-backup.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now hirehub-web.service hirehub-coleta.timer hirehub-backup.timer
+systemctl enable hirehub-web.service hirehub-coleta.timer hirehub-backup.timer
+systemctl start hirehub-coleta.timer hirehub-backup.timer
+
+# RESTART, não `enable --now`. `--now` equivale a `start`, e `start` em serviço
+# que já roda não faz NADA — o processo antigo continua, com o código antigo
+# carregado na memória.
+#
+# Isso passou despercebido por semanas: cada deploy atualizava os arquivos, o
+# script dizia "Pronto", e o site seguia executando a versão de antes. As
+# otimizações de consulta foram instaladas e nunca entraram em vigor — medindo
+# num processo novo tudo respondia em milissegundos, enquanto o serviço levava
+# 30 segundos e o nginx devolvia 504.
+systemctl restart hirehub-web.service
 
 passo "Nginx"
 install -m 644 "$DESTINO"/deploy/nginx.conf /etc/nginx/conf.d/hirehub.conf
