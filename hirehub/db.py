@@ -63,8 +63,14 @@ CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
 # isso falha com "no such column" antes de a migração rodar.
 INDICES = """
 CREATE INDEX IF NOT EXISTS idx_publicada ON vagas(publicada_em DESC);
--- O índice que a listagem usa: filtra por no_ar e ordena por data, na ordem em
--- que a consulta pede. Sem ele, cada página varre a tabela inteira.
+-- O índice da listagem. As TRÊS colunas na ordem exata do ORDER BY: sem o `id`
+-- no fim, o desempate obriga um "USE TEMP B-TREE FOR RIGHT PART OF ORDER BY",
+-- e aí o SQLite materializa as linhas filtradas antes de cortar as 20 da
+-- página. Numa base que não cabe no cache, isso é leitura de disco à toa.
+-- Medido com cache de 2 MB, página 100: 12,2ms com o índice sem `id`, 0,4ms
+-- com ele.
+CREATE INDEX IF NOT EXISTS idx_listagem ON vagas(no_ar, publicada_em DESC, id);
+-- Cobre o filtro de "publicadas nas últimas 24h" da home, que não ordena.
 CREATE INDEX IF NOT EXISTS idx_no_ar_publicada ON vagas(no_ar, publicada_em DESC);
 CREATE INDEX IF NOT EXISTS idx_fonte ON vagas(fonte);
 CREATE INDEX IF NOT EXISTS idx_coleta ON vagas(coleta);
