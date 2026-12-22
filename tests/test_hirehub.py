@@ -933,7 +933,10 @@ class FiltrosUsamIndice(unittest.TestCase):
     def setUp(self):
         config.BANCO.unlink(missing_ok=True)
         self.con = db.abrir()
-        db.salvar(self.con, [_vaga(link=f"https://x/{i}") for i in range(5)], "c1")
+        db.salvar(self.con, [_vaga(link=f"https://x/{i}",
+                                   titulo=f"Analista de Sistemas {i}",
+                                   publicada_em=f"2026-12-{i + 1:02d}T00:00:00+00:00")
+                             for i in range(5)], "c1")
 
     def tearDown(self):
         self.con.close()
@@ -969,6 +972,54 @@ class FiltrosUsamIndice(unittest.TestCase):
     def test_busca_por_local_nao_le_a_tabela(self):
         plano = self._plano({"local": "rio"})
         self.assertIn("COVERING INDEX idx_busca_local", plano, plano)
+
+    def _plano_select(self, criterios, pagina=0):
+        from hirehub.db import _filtros, _indice_de_texto, COLUNAS_LISTAGEM
+        filtro, valores = _filtros(criterios)
+        dica = _indice_de_texto(criterios)
+        q = (f"SELECT v.{COLUNAS_LISTAGEM.replace(', ', ', v.')} "
+             f"FROM (SELECT id, publicada_em FROM vagas{dica} WHERE {filtro} "
+             f"ORDER BY publicada_em DESC, id LIMIT ? OFFSET ?) p "
+             f"JOIN vagas v ON v.id = p.id ORDER BY p.publicada_em DESC, p.id")
+        return " | ".join(
+            l[-1] for l in self.con.execute("EXPLAIN QUERY PLAN " + q,
+                                            valores + [20, pagina * 20]))
+
+    def test_select_da_busca_varre_so_o_indice(self):
+        """O ponto do join adiado: a tabela gorda fica fora da varredura.
+
+        Sem isto o SQLite escolhe idx_listagem para poupar a ordenação e
+        busca cada linha na tabela só para testar o título. Com termo raro
+        isso percorreu 320 mil linhas e levou 37s na VPS.
+        """
+        plano = self._plano_select({"q": "analista"})
+        self.assertIn("COVERING INDEX idx_busca", plano, plano)
+
+    def test_buscar_com_termo_raro_nao_quebra(self):
+        achou = db.buscar(self.con, {"q": "zzzinexistente"})
+        self.assertEqual(achou, (0, []))
+
+    def test_join_adiado_devolve_as_mesmas_linhas_na_mesma_ordem(self):
+        """A otimização não pode mudar o resultado -- só o caminho até ele."""
+        total, linhas = db.buscar(self.con, {"q": "analista"}, por_pagina=3)
+        cru = self.con.execute(
+            "SELECT id FROM vagas WHERE no_ar = 1 AND busca_titulo LIKE ? "
+            "ORDER BY publicada_em DESC, id LIMIT 3", ("%analista%",)).fetchall()
+        self.assertEqual([l["id"] for l in linhas], [r[0] for r in cru])
+        self.assertEqual(total, self.con.execute(
+            "SELECT COUNT(*) FROM vagas WHERE no_ar = 1 AND busca_titulo LIKE ?",
+            ("%analista%",)).fetchone()[0])
+
+    def test_incluir_fora_do_ar_nao_forca_indice(self):
+        """Sem `no_ar = 1` o índice não tem por onde começar, e INDEXED BY
+        viraria erro de "no query solution"."""
+        from hirehub.db import _indice_de_texto
+        self.assertEqual(
+            _indice_de_texto({"q": "analista", "incluir_fora_do_ar": True}), "")
+        self.assertEqual(
+            db.buscar(self.con, {"q": "analista", "incluir_fora_do_ar": True})[0],
+            self.con.execute("SELECT COUNT(*) FROM vagas WHERE busca_titulo LIKE ?",
+                             ("%analista%",)).fetchone()[0])
 
     def test_listagem_sem_filtro_continua_pelo_indice(self):
         self.assertNotIn("SCAN vagas", self._plano({}), self._plano({}))

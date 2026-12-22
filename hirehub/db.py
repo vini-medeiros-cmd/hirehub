@@ -448,8 +448,37 @@ def _sem_filtro_do_usuario(criterios):
                     "incluir_fora_do_ar"))
 
 
+COLUNAS_LISTAGEM = ("id, link, titulo, empresa, fonte, local, modalidade, "
+                    "salario, publicada_em, vista_em, no_ar")
+
+
+def _indice_de_texto(criterios):
+    """Qual índice forçar quando o filtro é LIKE. Vazio = deixa o SQLite decidir.
+
+    Sem isto o planejador escolhe `idx_listagem`, porque ele serve ao ORDER BY
+    e evita ordenar. A troca é péssima: para testar o título, cada linha
+    precisa ser buscada na tabela de 1,5 GB. Com termo comum ele acha 20 cedo
+    e ninguém nota; com termo raro percorre as 320 mil linhas. Medido na VPS:
+    `q=analista` 320ms, `q=zzzinexistente` 36.995ms.
+
+    Forçar `idx_busca` inverte a troca — ordena, mas varre só o índice. O
+    tempo deixa de depender da sorte de o termo ser popular.
+
+    Só vale com `no_ar = 1` no filtro: é a primeira coluna do índice, e sem
+    ela o SQLite não tem por onde começar.
+    """
+    if criterios.get("incluir_fora_do_ar"):
+        return ""
+    if texto.chave_busca(criterios.get("q")):
+        return " INDEXED BY idx_busca"
+    if texto.chave_busca(criterios.get("local")):
+        return " INDEXED BY idx_busca_local"
+    return ""
+
+
 def buscar(con, criterios, pagina=0, por_pagina=POR_PAGINA):
     filtro, valores = _filtros(criterios)
+    dica = _indice_de_texto(criterios)
 
     # Sem nenhum filtro, o total É o que a coleta já contou — não há por que
     # recontar. É o caso da /vagas aberta direto, a página mais visitada, e
@@ -458,10 +487,24 @@ def buscar(con, criterios, pagina=0, por_pagina=POR_PAGINA):
         total = contagens(con)["total"]
     else:
         total = con.execute(
-            f"SELECT COUNT(*) FROM vagas WHERE {filtro}", valores).fetchone()[0]
+            f"SELECT COUNT(*) FROM vagas{dica} WHERE {filtro}",
+            valores).fetchone()[0]
+    if dica:
+        # Join adiado: a varredura e a ordenação acontecem dentro do índice,
+        # que só tem títulos; a tabela gorda é tocada para as 20 linhas da
+        # página e mais nada. Fazer o SELECT inteiro com INDEXED BY buscaria
+        # na tabela toda linha que casa — 33 mil, no caso de "analista".
+        return total, [dict(l) for l in con.execute(
+            f"""SELECT v.{COLUNAS_LISTAGEM.replace(", ", ", v.")}
+                FROM (SELECT id, publicada_em FROM vagas{dica}
+                      WHERE {filtro}
+                      ORDER BY publicada_em DESC, id
+                      LIMIT ? OFFSET ?) p
+                JOIN vagas v ON v.id = p.id
+                ORDER BY p.publicada_em DESC, p.id""",
+            valores + [por_pagina, pagina * por_pagina]).fetchall()]
     linhas = con.execute(
-        f"""SELECT id, link, titulo, empresa, fonte, local, modalidade, salario,
-                   publicada_em, vista_em, no_ar
+        f"""SELECT {COLUNAS_LISTAGEM}
             FROM vagas WHERE {filtro}
             -- Sem data vai para o fim: não dá para ordenar pelo critério que
             -- o usuário escolheu se justamente esse dado não existe. No SQLite
