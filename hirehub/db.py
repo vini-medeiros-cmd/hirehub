@@ -82,6 +82,21 @@ CREATE INDEX IF NOT EXISTS idx_no_ar_publicada ON vagas(no_ar, publicada_em DESC
 -- desempate por id de uma vez, sem B-tree temporário.
 CREATE INDEX IF NOT EXISTS idx_modalidade ON vagas(no_ar, modalidade, publicada_em DESC, id);
 CREATE INDEX IF NOT EXISTS idx_fonte_listagem ON vagas(no_ar, fonte, publicada_em DESC, id);
+-- A busca por texto. `LIKE '%termo%'` tem curinga à esquerda, então NENHUM
+-- índice consegue saltar direto para as linhas — isso é definição, não
+-- descuido. O que o índice resolve é outra coisa: sem ele, conferir
+-- `busca_titulo` obriga a buscar cada linha na TABELA, e a tabela pesa 1,4 GB
+-- porque carrega a coluna `descricao`. Com as colunas todas no índice, a
+-- varredura acontece dentro dele — uns 30 MB de títulos, que cabem na RAM.
+-- Medido em 120 mil linhas com cache de 2 MB: 360ms contra 23ms, e o plano
+-- passa de SEARCH para COVERING INDEX. Na VPS a diferença é maior ainda,
+-- porque lá a tabela não cabe no cache de jeito nenhum.
+-- A ordenação ainda custa um B-tree temporário: o índice não pode servir ao
+-- ORDER BY quando a coluna anterior é filtrada por LIKE em vez de igualdade.
+-- Resolver isso de verdade é FTS5, que já vem no SQLite; este índice é o que
+-- cabia numa linha.
+CREATE INDEX IF NOT EXISTS idx_busca ON vagas(no_ar, busca_titulo, publicada_em DESC, id);
+CREATE INDEX IF NOT EXISTS idx_busca_local ON vagas(no_ar, busca_local, publicada_em DESC, id);
 CREATE INDEX IF NOT EXISTS idx_fonte ON vagas(fonte);
 CREATE INDEX IF NOT EXISTS idx_coleta ON vagas(coleta);
 CREATE INDEX IF NOT EXISTS idx_sem_descricao ON vagas(fonte) WHERE descricao IS NULL;

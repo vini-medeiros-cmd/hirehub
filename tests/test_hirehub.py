@@ -955,6 +955,21 @@ class FiltrosUsamIndice(unittest.TestCase):
         plano = self._plano({"fonte": "gupy"})
         self.assertNotIn("SCAN vagas", plano, plano)
 
+    def test_busca_por_texto_nao_le_a_tabela(self):
+        """LIKE '%x%' varre sempre; o que importa é varrer o ÍNDICE.
+
+        A tabela carrega a coluna `descricao` e pesa 1,4 GB na VPS; o índice
+        só tem os títulos. COVERING no plano é o que diz que a tabela ficou
+        de fora -- foi a diferença entre /vagas?q=analista estourar 60s e
+        responder.
+        """
+        plano = self._plano({"q": "analista"})
+        self.assertIn("COVERING INDEX idx_busca", plano, plano)
+
+    def test_busca_por_local_nao_le_a_tabela(self):
+        plano = self._plano({"local": "rio"})
+        self.assertIn("COVERING INDEX idx_busca_local", plano, plano)
+
     def test_listagem_sem_filtro_continua_pelo_indice(self):
         self.assertNotIn("SCAN vagas", self._plano({}), self._plano({}))
 
