@@ -80,8 +80,19 @@ CREATE INDEX IF NOT EXISTS idx_no_ar_publicada ON vagas(no_ar, publicada_em DESC
 -- foi o que manteve o 504 em /vagas?modalidade=remote depois de o WAL já estar
 -- resolvido. As quatro colunas na ordem exata servem o WHERE, o ORDER BY e o
 -- desempate por id de uma vez, sem B-tree temporário.
-CREATE INDEX IF NOT EXISTS idx_modalidade ON vagas(no_ar, modalidade, publicada_em DESC, id);
-CREATE INDEX IF NOT EXISTS idx_fonte_listagem ON vagas(no_ar, fonte, publicada_em DESC, id);
+-- As colunas de busca VÃO NO FIM, e não é enfeite: ali elas não atrapalham o
+-- ORDER BY (que depende das três primeiras) e ainda assim deixam o `LIKE` ser
+-- testado dentro do índice. Sem isso, combinar busca com filtro era o pior
+-- caso de todos: `fonte=gupy` é a maioria da base, então entrar por essa
+-- coluna significa percorrer quase tudo buscando cada linha na tabela de
+-- 1,5 GB só para ler o título. Medido com 120 mil linhas e termo raro:
+-- 322,8ms sem as colunas, 26,3ms com elas.
+-- Nome novo porque CREATE INDEX IF NOT EXISTS não altera índice existente; os
+-- DROP abaixo tiram os antigos e são inócuos depois da primeira vez.
+DROP INDEX IF EXISTS idx_modalidade;
+DROP INDEX IF EXISTS idx_fonte_listagem;
+CREATE INDEX IF NOT EXISTS idx_modalidade_q ON vagas(no_ar, modalidade, publicada_em DESC, id, busca_titulo, busca_local);
+CREATE INDEX IF NOT EXISTS idx_fonte_q ON vagas(no_ar, fonte, publicada_em DESC, id, busca_titulo, busca_local);
 -- A busca por texto. `LIKE '%termo%'` tem curinga à esquerda, então NENHUM
 -- índice consegue saltar direto para as linhas — isso é definição, não
 -- descuido. O que o índice resolve é outra coisa: sem ele, conferir

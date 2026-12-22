@@ -952,7 +952,7 @@ class FiltrosUsamIndice(unittest.TestCase):
     def test_modalidade_nao_varre_a_tabela(self):
         plano = self._plano({"modalidade": "remote"})
         self.assertNotIn("SCAN vagas", plano, plano)
-        self.assertIn("idx_modalidade", plano, plano)
+        self.assertIn("idx_modalidade_q", plano, plano)
 
     def test_fonte_nao_varre_a_tabela(self):
         plano = self._plano({"fonte": "gupy"})
@@ -1020,6 +1020,17 @@ class FiltrosUsamIndice(unittest.TestCase):
             db.buscar(self.con, {"q": "analista", "incluir_fora_do_ar": True})[0],
             self.con.execute("SELECT COUNT(*) FROM vagas WHERE busca_titulo LIKE ?",
                              ("%analista%",)).fetchone()[0])
+
+    def test_combinacao_testa_o_like_dentro_do_indice(self):
+        """Busca + fonte era o pior caso: 39,6s na VPS.
+
+        `fonte=gupy` é a maioria da base, então entrar por essa coluna
+        percorre quase tudo. Com busca_titulo no fim do índice, o LIKE é
+        conferido ali mesmo e a tabela só é tocada pelas linhas que passam.
+        """
+        plano = self._plano({"q": "analista", "fonte": "gupy"})
+        self.assertIn("idx_fonte_q", plano, plano)
+        self.assertNotIn("SCAN vagas", plano, plano)
 
     def test_filtro_de_igualdade_desliga_a_dica(self):
         """Com modalidade ou fonte junto, forçar idx_busca é o pior caminho.
