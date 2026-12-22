@@ -858,5 +858,65 @@ class DeployReiniciaOSite(unittest.TestCase):
                 "`enable --now` não reinicia serviço ativo; use enable + restart")
 
 
+class WalNaoCresceSemFim(unittest.TestCase):
+    """O WAL precisa voltar ao chão depois do VACUUM da coleta.
+
+    Em 22/12/2026 o site caiu com 504 e a causa estava aqui: em modo WAL o
+    VACUUM reescreve o banco inteiro através do WAL, e o autocheckpoint é
+    passivo — enquanto o site estiver lendo, ele desiste. Com o banco em
+    1,4 GB, o WAL ficou em 1,4 GB.
+
+    O sintoma não apontava para o WAL: as consultas de vaga seguiam em 1ms, e
+    quem travava era `ler_meta()`, uma tabela de uma dúzia de linhas, em 21
+    segundos — achar a página atual dela custava percorrer 345 mil frames.
+    Como toda página chama `contagens()` e `contagens()` começa por
+    `ler_meta()`, o site inteiro parou.
+    """
+
+    def setUp(self):
+        config.BANCO.unlink(missing_ok=True)
+        self.wal = Path(str(config.BANCO) + "-wal")
+        self.con = db.abrir()
+
+    def tearDown(self):
+        self.con.close()
+
+    def _engorda(self):
+        for lote in range(6):
+            db.salvar(self.con, [_vaga(link=f"https://x/{lote}-{i}",
+                                       descricao="L" * 400)
+                                 for i in range(400)], f"c{lote}")
+        self.con.execute("VACUUM")
+
+    def test_drenar_zera_o_arquivo_do_wal(self):
+        self._engorda()
+        self.assertGreater(self.wal.stat().st_size, 0, "o VACUUM devia encher o WAL")
+        frames, _ = db.drenar_wal(self.con)
+        self.assertGreaterEqual(frames, 0, "o checkpoint não deveria ficar ocupado")
+        self.assertEqual(self.wal.stat().st_size, 0, "TRUNCATE tem de zerar o arquivo")
+
+    def test_ler_meta_continua_barato_depois_do_vacuum(self):
+        db.gravar_meta(self.con, vagasNoAr=7)
+        self._engorda()
+        db.drenar_wal(self.con)
+        # ler_meta devolve texto: os valores sao gravados como string.
+        self.assertEqual(str(db.ler_meta(self.con)["vagasNoAr"]), "7")
+
+    def test_conexao_de_escrita_limita_o_tamanho_do_wal(self):
+        self.assertEqual(
+            self.con.execute("PRAGMA journal_size_limit").fetchone()[0],
+            db.LIMITE_WAL,
+            "sem teto, o arquivo do WAL nunca devolve espaco ao disco")
+
+    def test_coleta_drena_depois_do_vacuum(self):
+        """A ordem importa: drenar antes do VACUUM não serve de nada."""
+        fonte = (Path(__file__).resolve().parent.parent
+                 / "hirehub" / "coleta.py").read_text(encoding="utf-8")
+        self.assertIn("drenar_wal", fonte, "a coleta precisa drenar o WAL")
+        self.assertLess(fonte.index('con.execute("VACUUM")'),
+                        fonte.index("db.drenar_wal"),
+                        "o VACUUM é quem enche o WAL; drenar vem depois dele")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

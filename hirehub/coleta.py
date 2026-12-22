@@ -320,6 +320,12 @@ def executar(apenas=None):
 
         no_banco = con.execute("SELECT COUNT(*) FROM vagas").fetchone()[0]
         con.execute("VACUUM")
+        # Logo DEPOIS do VACUUM, que é justamente quem enche o WAL: sem isto o
+        # arquivo fica do tamanho do banco e a próxima leitura da `meta` custa
+        # 20 segundos. Ver db.drenar_wal().
+        frames, _ = db.drenar_wal(con)
+        if frames < 0:
+            log("  WAL não drenado: havia leitor ocupando o banco")
         con.close()
 
         tamanho = config.BANCO.stat().st_size / 1048576

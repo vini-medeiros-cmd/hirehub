@@ -102,6 +102,40 @@ def _migrar(con):
     con.commit()
 
 
+# Teto do arquivo do WAL. Acima disto um checkpoint devolve o excedente ao
+# sistema em vez de deixar o arquivo esticado para sempre.
+LIMITE_WAL = 64 * 1024 * 1024
+
+
+def drenar_wal(con, espera_s=120):
+    """Devolve o WAL ao banco e trunca o arquivo. Chamada ao fim da coleta.
+
+    Em WAL, o VACUUM reescreve o banco INTEIRO através do WAL: um banco de
+    1,4 GB produz um WAL de 1,4 GB. O autocheckpoint não resolve — ele é
+    passivo e desiste enquanto houver leitor, e o site lê o tempo todo. Com
+    `journal_size_limit` no padrão -1, o arquivo ainda por cima nunca encolhe.
+    Resultado: o WAL de cada coleta ficava, e em 22/12/2026 chegou a 1,4 GB,
+    maior que o próprio banco.
+
+    O preço apareceu no lugar menos provável: ler a tabela `meta`, que tem uma
+    dúzia de linhas, passou a custar 21 segundos — achar a página atual dela
+    significa percorrer o índice de um WAL com 345 mil frames. Como TODA página
+    do site chama `contagens()`, e `contagens()` começa por `ler_meta()`, o
+    site inteiro parou atrás disso e o nginx passou a devolver 504. As
+    consultas de vaga continuavam em 1ms o tempo todo, o que despistou.
+
+    TRUNCATE precisa que nenhum leitor esteja no meio de uma leitura, por isso
+    o `busy_timeout`: a coleta espera o site terminar o que está servindo em
+    vez de desistir na hora.
+
+    Devolve (frames, devolvidos), ou (-1, -1) se não deu para drenar.
+    """
+    con.execute(f"PRAGMA busy_timeout = {espera_s * 1000}")
+    ocupado, frames, devolvidos = con.execute(
+        "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    return (-1, -1) if ocupado else (frames, devolvidos)
+
+
 def abrir(somente_leitura=False):
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     if somente_leitura and config.BANCO.exists():
@@ -111,6 +145,9 @@ def abrir(somente_leitura=False):
     con = sqlite3.connect(config.BANCO)
     # WAL deixa o site ler enquanto a coleta escreve, sem travar a página.
     con.execute("PRAGMA journal_mode=WAL")
+    # Sem este teto o arquivo do WAL só cresce: o padrão é -1, que nunca
+    # devolve espaço ao disco nem depois de um checkpoint. Ver drenar_wal().
+    con.execute(f"PRAGMA journal_size_limit = {LIMITE_WAL}")
     con.executescript(ESQUEMA)
     con.row_factory = sqlite3.Row
     _migrar(con)
