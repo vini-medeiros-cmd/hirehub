@@ -918,5 +918,46 @@ class WalNaoCresceSemFim(unittest.TestCase):
                         "o VACUUM é quem enche o WAL; drenar vem depois dele")
 
 
+class FiltrosUsamIndice(unittest.TestCase):
+    """Filtrar por modalidade ou fonte não pode varrer a tabela.
+
+    O 504 de 22/12/2026 teve duas causas, e esta foi a segunda: mesmo com o
+    WAL drenado, /vagas?modalidade=remote continuava estourando. `modalidade`
+    não tinha índice, então o COUNT da paginação conferia a coluna linha a
+    linha — 320 mil idas à tabela num banco de 1,4 GB.
+
+    O teste lê o plano do SQLite em vez de cronometrar: tempo depende da
+    máquina e do cache, o plano não.
+    """
+
+    def setUp(self):
+        config.BANCO.unlink(missing_ok=True)
+        self.con = db.abrir()
+        db.salvar(self.con, [_vaga(link=f"https://x/{i}") for i in range(5)], "c1")
+
+    def tearDown(self):
+        self.con.close()
+
+    def _plano(self, criterios):
+        from hirehub.db import _filtros
+        filtro, valores = _filtros(criterios)
+        linhas = self.con.execute(
+            f"EXPLAIN QUERY PLAN SELECT COUNT(*) FROM vagas WHERE {filtro}",
+            valores).fetchall()
+        return " | ".join(l[-1] for l in linhas)
+
+    def test_modalidade_nao_varre_a_tabela(self):
+        plano = self._plano({"modalidade": "remote"})
+        self.assertNotIn("SCAN vagas", plano, plano)
+        self.assertIn("idx_modalidade", plano, plano)
+
+    def test_fonte_nao_varre_a_tabela(self):
+        plano = self._plano({"fonte": "gupy"})
+        self.assertNotIn("SCAN vagas", plano, plano)
+
+    def test_listagem_sem_filtro_continua_pelo_indice(self):
+        self.assertNotIn("SCAN vagas", self._plano({}), self._plano({}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

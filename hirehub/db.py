@@ -72,6 +72,16 @@ CREATE INDEX IF NOT EXISTS idx_publicada ON vagas(publicada_em DESC);
 CREATE INDEX IF NOT EXISTS idx_listagem ON vagas(no_ar, publicada_em DESC, id);
 -- Cobre o filtro de "publicadas nas últimas 24h" da home, que não ordena.
 CREATE INDEX IF NOT EXISTS idx_no_ar_publicada ON vagas(no_ar, publicada_em DESC);
+-- Os filtros da barra lateral. Sem eles, `modalidade = ?` e `fonte = ?` só
+-- podem ser conferidos linha a linha: o índice da listagem entrega as 320 mil
+-- linhas no ar e cada uma precisa ser buscada na tabela para ler a coluna.
+-- Num banco de 1,4 GB que não cabe na RAM, isso é ida ao disco 320 mil vezes,
+-- e o COUNT da paginação paga esse preço inteiro antes de desenhar a página —
+-- foi o que manteve o 504 em /vagas?modalidade=remote depois de o WAL já estar
+-- resolvido. As quatro colunas na ordem exata servem o WHERE, o ORDER BY e o
+-- desempate por id de uma vez, sem B-tree temporário.
+CREATE INDEX IF NOT EXISTS idx_modalidade ON vagas(no_ar, modalidade, publicada_em DESC, id);
+CREATE INDEX IF NOT EXISTS idx_fonte_listagem ON vagas(no_ar, fonte, publicada_em DESC, id);
 CREATE INDEX IF NOT EXISTS idx_fonte ON vagas(fonte);
 CREATE INDEX IF NOT EXISTS idx_coleta ON vagas(coleta);
 CREATE INDEX IF NOT EXISTS idx_sem_descricao ON vagas(fonte) WHERE descricao IS NULL;
