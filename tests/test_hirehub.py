@@ -1021,6 +1021,29 @@ class FiltrosUsamIndice(unittest.TestCase):
             self.con.execute("SELECT COUNT(*) FROM vagas WHERE busca_titulo LIKE ?",
                              ("%analista%",)).fetchone()[0])
 
+    def test_filtro_de_igualdade_desliga_a_dica(self):
+        """Com modalidade ou fonte junto, forçar idx_busca é o pior caminho.
+
+        O índice de texto não carrega essas colunas, então cada título que
+        casa teria de ser buscado na tabela para conferi-las. Foi o que levou
+        /vagas?q=analista&modalidade=remote a estourar 90s na VPS depois de a
+        busca sozinha já estar em 1,5s.
+        """
+        from hirehub.db import _indice_de_texto
+        self.assertEqual(_indice_de_texto({"q": "analista", "modalidade": "remote"}), "")
+        self.assertEqual(_indice_de_texto({"q": "analista", "fonte": "gupy"}), "")
+        self.assertEqual(_indice_de_texto({"local": "rio", "fonte": "gupy"}), "")
+        # sozinha, a dica continua valendo
+        self.assertEqual(_indice_de_texto({"q": "analista"}), " INDEXED BY idx_busca")
+
+    def test_busca_combinada_devolve_o_resultado_certo(self):
+        total, linhas = db.buscar(self.con, {"q": "analista", "modalidade": "remote"})
+        esperado = self.con.execute(
+            "SELECT COUNT(*) FROM vagas WHERE no_ar = 1 AND busca_titulo LIKE ? "
+            "AND modalidade = ?", ("%analista%", "remote")).fetchone()[0]
+        self.assertEqual(total, esperado)
+        self.assertEqual(len(linhas), min(total, db.POR_PAGINA))
+
     def test_listagem_sem_filtro_continua_pelo_indice(self):
         self.assertNotIn("SCAN vagas", self._plano({}), self._plano({}))
 

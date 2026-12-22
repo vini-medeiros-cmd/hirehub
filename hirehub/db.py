@@ -469,6 +469,15 @@ def _indice_de_texto(criterios):
     """
     if criterios.get("incluir_fora_do_ar"):
         return ""
+    # Havendo filtro de igualdade, ele é o melhor ponto de partida e a dica
+    # atrapalha: `idx_busca` não carrega `modalidade` nem `fonte`, então cada
+    # título que casa teria de ser buscado na tabela só para conferir a outra
+    # coluna — 33 mil idas, no caso de "analista". Deixado em paz, o SQLite
+    # entra por `idx_modalidade`, que começa pelas ~8 mil remotas e já vem na
+    # ordem do ORDER BY. Forçar aqui levou /vagas?q=analista&modalidade=remote
+    # de volta aos 90s depois de a busca sozinha já estar em 1,5s.
+    if criterios.get("modalidade") in config.MODALIDADES or criterios.get("fonte"):
+        return ""
     if texto.chave_busca(criterios.get("q")):
         return " INDEXED BY idx_busca"
     if texto.chave_busca(criterios.get("local")):
